@@ -61,3 +61,21 @@ test "collapse_stacks produces deterministic Brendan Gregg folded format" {
   )
   assert_true(rendered.contains("main.main;app.slowSort 50\n"))
 }
+
+///|
+test "top rejects sample totals that overflow instead of wrapping to negative cost" {
+  let profile = fixture_profile([
+    {
+      location_ids: [1UL],
+      values: [1L, 9_223_372_036_854_775_807L],
+      labels: [],
+    },
+    { location_ids: [1UL], values: [1L, 1L], labels: [], },
+  ])
+  try @moon-pprof.compute_top(profile) catch {
+    InvalidProfile(message) => assert_true(message.contains("Int64"))
+    _ => fail("expected a profile validation error")
+  } noraise {
+    _ => fail("overflowing profile total must be rejected")
+  }
+}

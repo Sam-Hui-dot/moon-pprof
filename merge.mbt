@@ -41,7 +41,7 @@ fn canonical_label_key(
       num: lbl.num,
       num_unit_idx: interner.intern(u_str),
     }
-    let sort_key = "\{k_str}=\u{00}\{v_str}\u{00}\{lbl.num}\u{00}\{u_str}"
+    let sort_key = "\{new_lbl.key_idx}:\{new_lbl.str_idx}:\{new_lbl.num}:\{new_lbl.num_unit_idx}"
     remapped.push((sort_key, new_lbl))
   }
   remapped.sort_by((a, b) => lex_cmp(a.0, b.0))
@@ -189,11 +189,8 @@ pub fn merge_profiles(profiles : Array[Profile]) -> Profile raise PprofError {
         line_key_parts.push("\{new_fid}:\{line.line}")
       }
       let new_mid = map_id_remap.get(loc.mapping_id).unwrap_or(0UL)
-      let lkey = if line_key_parts.is_empty() {
-        "addr:\{new_mid}:\{loc.address}:\{loc.is_folded}"
-      } else {
-        "lines:\{loc.is_folded}:" + line_key_parts.join(",")
-      }
+      let lkey = "\{new_mid}:\{loc.address}:\{loc.is_folded}:" +
+        line_key_parts.join(",")
       let new_id = match location_keys.get(lkey) {
         Some(existing) => existing
         None => {
@@ -226,7 +223,10 @@ pub fn merge_profiles(profiles : Array[Profile]) -> Profile raise PprofError {
       match sample_map.get(skey) {
         Some(existing) =>
           for vi in 0..<existing.values.length() {
-            existing.values[vi] += s.values[vi]
+            existing.values[vi] = checked_sample_add(
+              existing.values[vi],
+              s.values[vi],
+            )
           }
         None => {
           let vals : Array[Int64] = []

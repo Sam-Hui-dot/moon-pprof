@@ -20,7 +20,14 @@ def main() -> None:
 
     DOCS.mkdir(parents=True, exist_ok=True)
     target_js = DOCS / "moon-pprof.js"
-    shutil.copy2(built_js, target_js)
+    for name in ("LICENSE", "NOTICE"):
+        shutil.copyfile(ROOT / name, DOCS / name)
+    with target_js.open("wb") as bundle:
+        bundle.write(
+            b"/*! moon-pprof and bundled dependencies: see ./LICENSE and ./NOTICE. */\n"
+        )
+        with built_js.open("rb") as source:
+            shutil.copyfileobj(source, bundle)
     print(f"Copied {built_js} -> {target_js} ({target_js.stat().st_size} bytes)")
 
     sample_map = {

@@ -129,3 +129,14 @@ test "from_v8_heapprofile decodes allocation tree, demangles MoonBit symbols, an
   assert_eq(rt_top.sample_type, "alloc_space")
   assert_eq(rt_top.total, 24576L)
 }
+
+///|
+test "folded-stack parsing does not wrap out-of-range decimal weights" {
+  try @moon-pprof.from_folded_stacks("root 18446744073709551617") catch {
+    InvalidProfile(_) => ()
+    InvalidInput(_) => ()
+    _ => fail("expected an invalid folded profile")
+  } noraise {
+    _ => fail("out-of-range weight must not wrap to one")
+  }
+}

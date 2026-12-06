@@ -65,3 +65,84 @@ test "compare_profiles normalized mode compares share deltas independent of run 
     assert_eq(entry.classification, "unchanged")
   }
 }
+
+///|
+fn gate_fixture(fast : Int64, slow : Int64) -> @moon-pprof.Profile {
+  fixture_profile([
+    { location_ids: [2UL, 1UL], values: [fast, fast], labels: [], },
+    { location_ids: [3UL, 1UL], values: [slow, slow], labels: [], },
+  ])
+}
+
+///|
+test "raw gates detect growth displayed at the threshold and include the minimum delta" {
+  let baseline = gate_fixture(100_000L, 0L)
+  let candidate = gate_fixture(110_001L, 0L)
+  let policy = @moon-pprof.gate_policy(
+    max_total_regression_pct=Some(10.0),
+    max_func_cum_regression_pct=Some(10.0),
+    min_abs_delta=10_001L,
+  )
+  let report = @moon-pprof.compare_profiles(baseline, candidate, policy~)
+  assert_eq(report.delta_total_pct, 10.0)
+  assert_eq(report.gate.violations.length(), 4)
+  let exact = @moon-pprof.compare_profiles(
+    baseline,
+    gate_fixture(110_000L, 0L),
+    policy={ ..policy, min_abs_delta: 10_000L, },
+  )
+  assert_true(exact.gate.passed)
+  let below_min = @moon-pprof.compare_profiles(baseline, candidate, policy={
+    ..policy,
+    min_abs_delta: 10_002L,
+  })
+  assert_true(below_min.gate.passed)
+}
+
+///|
+test "normalized function gate uses unrounded share and inclusive excess cost" {
+  let policy = @moon-pprof.gate_policy(
+    max_func_cum_regression_pct=Some(0.5),
+    min_abs_delta=501L,
+    normalize=true,
+  )
+  let report = @moon-pprof.compare_profiles(
+    gate_fixture(50_000L, 50_000L),
+    gate_fixture(50_501L, 49_499L),
+    policy~,
+  )
+  assert_true(
+    report.gate.violations.any(message => message.contains("app.fastHash")),
+  )
+  let shrinking = @moon-pprof.compare_profiles(
+    gate_fixture(50_000L, 50_000L),
+    gate_fixture(20_501L, 19_499L),
+    policy~,
+  )
+  assert_false(shrinking.gate.passed)
+}
+
+///|
+test "normalized diff still gates raw total growth" {
+  let report = @moon-pprof.compare_profiles(
+    gate_fixture(50L, 50L),
+    gate_fixture(60L, 60L),
+    policy=@moon-pprof.gate_policy(
+      max_total_regression_pct=Some(15.0),
+      normalize=true,
+    ),
+  )
+  assert_eq(report.gate.violations.length(), 1)
+  assert_true(report.gate.violations[0].has_prefix("total"))
+}
+
+///|
+test "new hotspots exceed even very high percentage limits" {
+  let report = @moon-pprof.compare_profiles(
+    gate_fixture(100L, 0L),
+    gate_fixture(100L, 1L),
+    policy=@moon-pprof.gate_policy(max_func_cum_regression_pct=Some(1000.0)),
+  )
+  assert_eq(report.gate.violations.length(), 1)
+  assert_true(report.gate.violations[0].contains("from zero"))
+}

@@ -26,18 +26,20 @@ test "merge_profiles combines string tables, deduplicates functions, and conserv
       },
       { location_ids: [30UL, 10UL], values: [7L, 70L], labels: [], },
     ],
-    mappings: [],
+    mappings: [
+      { ..p1.mappings[0], id: 42UL, filename_idx: 13L, build_id_idx: 14L, },
+    ],
     locations: [
       {
         id: 10UL,
-        mapping_id: 0UL,
+        mapping_id: 42UL,
         address: 0x401000UL,
         lines: [{ function_id: 100UL, line: 10L, }],
         is_folded: false,
       },
       {
         id: 20UL,
-        mapping_id: 0UL,
+        mapping_id: 42UL,
         address: 0x401100UL,
         lines: [
           { function_id: 300UL, line: 42L, },
@@ -47,7 +49,7 @@ test "merge_profiles combines string tables, deduplicates functions, and conserv
       },
       {
         id: 30UL,
-        mapping_id: 0UL,
+        mapping_id: 42UL,
         address: 0x401200UL,
         lines: [{ function_id: 400UL, line: 80L, }],
         is_folded: false,
@@ -86,6 +88,7 @@ test "merge_profiles combines string tables, deduplicates functions, and conserv
     string_table: [
       "", "samples", "count", "cpu", "nanoseconds", "main.main", "app.handleRequest",
       "app.fastHash", "route", "/api/search", "main.go", "work.go", "app.slowSort",
+      "/usr/bin/demo", "build-abc",
     ],
     drop_frames: 0L,
     keep_frames: 0L,
@@ -180,4 +183,66 @@ test "filter_spec supports focus, ignore, hide, and Sample.label slicing and gro
   let md = @moon-pprof.render_label_markdown(lbl_report)
   assert_true(md.contains("# pprof Label Breakdown (`route`)"))
   assert_true(md.contains("| `/api/search` | 600 | 60% | 1 |"))
+}
+
+///|
+test "merge distinguishes source lines at different addresses and in different mappings" {
+  let first = fixture_profile([
+    { location_ids: [2UL], values: [1L, 2L], labels: [], },
+  ])
+  let loc = first.locations[1]
+  let at_other_address = {
+    ..first,
+    locations: [{ ..loc, address: loc.address + 1UL, }],
+  }
+  let at_other_mapping = {
+    ..first,
+    mappings: [{ ..first.mappings[0], file_offset: 8UL, }],
+  }
+  let merged = @moon-pprof.merge_profiles([
+    first, first, at_other_address, at_other_mapping,
+  ])
+  assert_eq(merged.samples.length(), 3)
+  assert_eq(merged.samples.map(sample => sample.values[1]), [4L, 2L, 2L])
+}
+
+///|
+test "label key separators in strings do not merge distinct samples" {
+  let base = fixture_profile([])
+  let strings = base.string_table + ["a=\u{00}b", "c", "a", "b=\u{00}c"]
+  let profile : @moon-pprof.Profile = {
+    ..base,
+    string_table: strings,
+    samples: [
+      {
+        location_ids: [1UL],
+        values: [1L, 1L],
+        labels: [{ key_idx: 15L, str_idx: 16L, num: 0L, num_unit_idx: 0L, }],
+      },
+      {
+        location_ids: [1UL],
+        values: [2L, 2L],
+        labels: [{ key_idx: 17L, str_idx: 18L, num: 0L, num_unit_idx: 0L, }],
+      },
+    ],
+  }
+  let merged = @moon-pprof.merge_profiles([profile])
+  assert_eq(merged.samples.length(), 2)
+}
+
+///|
+test "merge rejects sample overflow for identical stacks" {
+  let profile = fixture_profile([
+    {
+      location_ids: [1UL],
+      values: [1L, 9_223_372_036_854_775_807L],
+      labels: [],
+    },
+  ])
+  try @moon-pprof.merge_profiles([profile, profile]) catch {
+    InvalidProfile(message) => assert_true(message.contains("Int64"))
+    _ => fail("expected sample overflow error")
+  } noraise {
+    _ => fail("merged sample totals must fit Int64")
+  }
 }

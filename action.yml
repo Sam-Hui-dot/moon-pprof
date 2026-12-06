@@ -21,15 +21,15 @@ inputs:
     required: false
     default: 'false'
   max-total-pct:
-    description: 'Maximum allowed total regression percentage'
+    description: 'Maximum allowed raw total regression percentage, including when normalized'
     required: false
     default: '15'
   max-func-pct:
-    description: 'Maximum allowed per-function cumulative regression percentage'
+    description: 'Maximum per-function cumulative regression percentage (percentage points when normalized)'
     required: false
     default: '25'
   min-delta:
-    description: 'Minimum absolute delta threshold to ignore tiny noise'
+    description: 'Inclusive minimum absolute increase (excess cost at candidate total when normalized per function)'
     required: false
     default: '0'
   focus:

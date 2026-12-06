@@ -152,3 +152,30 @@ test "decode_profile rejects empty input, corrupted gzip, truncated varint, and 
     _ => fail("value length mismatch must fail")
   }
 }
+
+///|
+test "decode rejects a protobuf field number that would alias a valid field after truncation" {
+  try @moon-pprof.decode_profile(b"\x88\x80\x80\x80\x80\x01\x00") catch {
+    InvalidProtobuf(message) => assert_true(message.contains("field number"))
+    _ => fail("expected a protobuf field number error")
+  } noraise {
+    _ => fail("oversized field number must be rejected")
+  }
+}
+
+///|
+test "decode validates label string references before exposing the profile" {
+  let profile = fixture_profile([
+    {
+      location_ids: [1UL],
+      values: [1L, 1L],
+      labels: [{ key_idx: 100L, str_idx: 0L, num: 0L, num_unit_idx: 0L, }],
+    },
+  ])
+  try @moon-pprof.decode_profile(@moon-pprof.encode_profile(profile)) catch {
+    InvalidProfile(message) => assert_true(message.contains("string index"))
+    _ => fail("expected a profile validation error")
+  } noraise {
+    _ => fail("out-of-range label index must be rejected")
+  }
+}

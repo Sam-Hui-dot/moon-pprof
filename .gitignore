@@ -3,3 +3,4 @@
 /demo/out/
 /docs/moon-pprof.js
 /docs/samples.js
+__pycache__/

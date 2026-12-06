@@ -112,3 +112,16 @@ test "prune_profile filters by focus/hide/label, garbage-collects dead symbols, 
   assert_eq(top.entries[0].name, "main.hot")
   assert_eq(top.entries[0].flat, 80_000_000L)
 }
+
+///|
+test "no-op pruning preserves stackless samples and stack filter metadata" {
+  let base = fixture_profile([
+    { location_ids: [], values: [1L, 2L], labels: [], },
+  ])
+  let profile = { ..base, drop_frames: 5L, keep_frames: 6L, }
+  let pruned = @moon-pprof.prune_profile(profile, @moon-pprof.filter_spec())
+  assert_eq(pruned.samples.length(), 1)
+  assert_eq(pruned.samples[0].values, [1L, 2L])
+  assert_eq(pruned.string_at(pruned.drop_frames), "main.main")
+  assert_eq(pruned.string_at(pruned.keep_frames), "app.handleRequest")
+}

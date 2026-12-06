@@ -1,30 +1,26 @@
 ///|
 fn parse_i64_ascii(raw : StringView) -> Int64? {
   let trimmed = raw.trim()
-  if trimmed.is_empty() {
-    return None
+  let negative = trimmed.has_prefix("-")
+  let digits = if negative || trimmed.has_prefix("+") {
+    trimmed[1:]
+  } else {
+    trimmed
   }
-  let chars = trimmed.to_array()
-  let mut idx = 0
-  let mut neg = false
-  if chars[0] == '-' {
-    neg = true
-    idx = 1
-  } else if chars[0] == '+' {
-    idx = 1
-  }
-  if idx >= chars.length() {
-    return None
+  guard !digits.is_empty() else { return None }
+  let limit = if negative {
+    -9_223_372_036_854_775_808L
+  } else {
+    -9_223_372_036_854_775_807L
   }
   let mut acc = 0L
-  for i in idx..<chars.length() {
-    let c = chars[i]
-    if c < '0' || c > '9' {
-      return None
-    }
-    acc = acc * 10L + (c.to_int() - '0'.to_int()).to_int64()
+  for ch in digits {
+    guard ch >= '0' && ch <= '9' else { return None }
+    let digit = (ch.to_int() - '0'.to_int()).to_int64()
+    guard acc >= (limit + digit) / 10L else { return None }
+    acc = acc * 10L - digit
   }
-  Some(if neg { -acc } else { acc })
+  Some(if negative { acc } else { -acc })
 }
 
 ///|
@@ -45,23 +41,36 @@ fn looks_like_text(bytes : Bytes) -> Bool {
 ///|
 fn json_int64_field(obj : Map[String, @json.Json], key : String) -> Int64? {
   match obj.get(key) {
-    Some(Number(n, ..)) => Some(n.to_int64())
+    Some(Number(n, repr~)) => json_number_int64(n, repr)
     Some(String(s)) => parse_i64_ascii(s)
     _ => None
   }
 }
 
 ///|
-fn json_int32_field(obj : Map[String, @json.Json], key : String) -> Int32? {
-  match obj.get(key) {
-    Some(Number(n, ..)) => Some(n.to_int())
-    Some(String(s)) =>
-      match parse_i64_ascii(s) {
-        Some(v) => Some(v.to_int())
-        None => None
-      }
-    _ => None
+fn json_number_int64(value : Double, repr : String?) -> Int64? {
+  if repr is Some(raw) &&
+    !raw.contains(".") &&
+    !raw.contains("e") &&
+    !raw.contains("E") {
+    return parse_i64_ascii(raw[:])
   }
+  guard value >= -9_223_372_036_854_775_808.0 &&
+    value < 9_223_372_036_854_775_808.0 &&
+    value == value.trunc() else {
+    return None
+  }
+  Some(value.to_int64())
+}
+
+///|
+fn json_int32_field(obj : Map[String, @json.Json], key : String) -> Int32? {
+  guard json_int64_field(obj, key) is Some(value) &&
+    value >= -2_147_483_648L &&
+    value <= 2_147_483_647L else {
+    return None
+  }
+  Some(value.to_int())
 }
 
 ///|

@@ -339,12 +339,36 @@ pub fn validate_profile(profile : Profile) -> Unit raise PprofError {
       raise InvalidProfile("sample_type string index out of bounds")
     }
   }
+  fn check_string(index : Int64) -> Unit raise PprofError {
+    guard index >= 0L && index < str_len else {
+      raise InvalidProfile("profile string index out of bounds: \{index}")
+    }
+  }
+  check_string(profile.drop_frames)
+  check_string(profile.keep_frames)
+  check_string(profile.default_sample_type)
+  for comment in profile.comments {
+    check_string(comment)
+  }
+  if profile.period_type is Some(period_type) {
+    check_string(period_type.type_idx)
+    check_string(period_type.unit_idx)
+  }
+  for mapping in profile.mappings {
+    check_string(mapping.filename_idx)
+    check_string(mapping.build_id_idx)
+  }
   let expected_values = profile.sample_types.length()
   for i, sample in profile.samples {
     guard sample.values.length() == expected_values else {
       raise InvalidProfile(
         "sample \{i} has \{sample.values.length()} values, expected \{expected_values}",
       )
+    }
+    for label in sample.labels {
+      check_string(label.key_idx)
+      check_string(label.str_idx)
+      check_string(label.num_unit_idx)
     }
   }
   for f in profile.functions {

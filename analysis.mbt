@@ -15,19 +15,77 @@ fn lex_cmp(a : String, b : String) -> Int32 {
 fn round2(value : Double) -> Double {
   let scaled = value * 100.0
   let rounded = if scaled >= 0.0 {
-    (scaled + 0.5).to_int64().to_double()
+    (scaled + 0.5).trunc()
   } else {
-    (scaled - 0.5).to_int64().to_double()
+    (scaled - 0.5).trunc()
   }
   rounded / 100.0
 }
 
 ///|
-fn pct(part : Int64, total : Int64) -> Double {
+fn raw_pct(part : Int64, total : Int64) -> Double {
   if total == 0L {
     0.0
   } else {
-    round2(part.to_double() * 100.0 / total.to_double())
+    part.to_double() * 100.0 / total.to_double()
+  }
+}
+
+///|
+fn pct(part : Int64, total : Int64) -> Double {
+  round2(raw_pct(part, total))
+}
+
+///|
+// Unsigned subtraction preserves the magnitude even across the full signed range.
+fn delta_magnitude(a : Int64, b : Int64) -> UInt64 {
+  if a >= b {
+    a.reinterpret_as_uint64() - b.reinterpret_as_uint64()
+  } else {
+    b.reinterpret_as_uint64() - a.reinterpret_as_uint64()
+  }
+}
+
+///|
+fn relative_pct(before : Int64, after : Int64) -> Double {
+  if before == 0L {
+    // Keep the existing finite report value. Gate decisions handle zero separately.
+    if after > 0L {
+      100.0
+    } else if after < 0L {
+      -100.0
+    } else {
+      0.0
+    }
+  } else {
+    let magnitude = delta_magnitude(before, after).to_double()
+    let base = if before < 0L {
+      -before.to_double()
+    } else {
+      before.to_double()
+    }
+    let pct = magnitude * 100.0 / base
+    if after >= before {
+      pct
+    } else {
+      -pct
+    }
+  }
+}
+
+///|
+fn exceeds_regression(
+  before : Int64,
+  after : Int64,
+  threshold : Double,
+) -> Bool {
+  after > before && (before == 0L || relative_pct(before, after) > threshold)
+}
+
+///|
+fn validate_threshold(threshold : Double) -> Unit raise PprofError {
+  guard threshold >= 0.0 && threshold.is_finite() else {
+    raise InvalidInput("regression threshold must be finite and nonnegative")
   }
 }
 
@@ -305,6 +363,27 @@ priv struct Acc {
 }
 
 ///|
+fn checked_sample_add(a : Int64, b : Int64) -> Int64 raise PprofError {
+  let sum = a + b
+  guard !(b > 0L && sum < a) && !(b < 0L && sum > a) else {
+    raise InvalidProfile("sample totals exceed the Int64 range")
+  }
+  sum
+}
+
+///|
+fn checked_sample_delta(
+  before : Int64,
+  after : Int64,
+) -> Int64 raise PprofError {
+  let delta = after - before
+  guard !(after > before && delta < 0L) && !(after < before && delta > 0L) else {
+    raise InvalidProfile("sample delta exceeds the Int64 range")
+  }
+  delta
+}
+
+///|
 fn aggregate_functions(
   profile : Profile,
   value_index : Int32,
@@ -317,8 +396,11 @@ fn aggregate_functions(
   let mut shown_total = 0L
 
   for sample in profile.samples {
+    guard value_index < sample.values.length() else {
+      raise InvalidProfile("sample is missing the selected metric")
+    }
     let v = sample.values[value_index]
-    total += v
+    total = checked_sample_add(total, v)
     if v == 0L {
       continue
     }
@@ -329,14 +411,14 @@ fn aggregate_functions(
       Some(kept) => kept
       None => continue
     }
-    shown_total += v
+    shown_total = checked_sample_add(shown_total, v)
     if frames.is_empty() {
       continue
     }
     // Flat value belongs exclusively to the innermost (leaf) frame.
     let (leaf_name, leaf_file) = frames[frames.length() - 1]
     match stats.get(leaf_name) {
-      Some(acc) => acc.flat += v
+      Some(acc) => acc.flat = checked_sample_add(acc.flat, v)
       None => stats[leaf_name] = { filename: leaf_file, flat: v, cum: 0L, }
     }
     // Cumulative value counts each unique function on the stack once (handles recursion).
@@ -348,7 +430,7 @@ fn aggregate_functions(
       }
       seen.insert(fname)
       match stats.get(fname) {
-        Some(acc) => acc.cum += v
+        Some(acc) => acc.cum = checked_sample_add(acc.cum, v)
         None => stats[fname] = { filename: ffile, flat: 0L, cum: v, }
       }
     }

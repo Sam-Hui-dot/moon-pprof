@@ -164,9 +164,6 @@ pub fn prune_profile(
   let sample_map : Map[String, Sample] = Map([])
 
   for sample in profile.samples {
-    if !matches_label_filter(profile, sample, spec) {
-      continue
-    }
     let raw_frames = sample_frames_root_to_leaf(
       profile, loc_map, fn_map, sample,
     )
@@ -180,7 +177,7 @@ pub fn prune_profile(
         None => ()
       }
     }
-    if new_loc_ids.is_empty() {
+    if new_loc_ids.is_empty() && !sample.location_ids.is_empty() {
       continue
     }
     let (lbl_key, new_labels) = canonical_label_key(
@@ -193,7 +190,10 @@ pub fn prune_profile(
     match sample_map.get(skey) {
       Some(existing) =>
         for i in 0..<existing.values.length() {
-          existing.values[i] = existing.values[i] + sample.values[i]
+          existing.values[i] = checked_sample_add(
+            existing.values[i],
+            sample.values[i],
+          )
         }
       None => {
         sample_order.push(skey)
@@ -220,8 +220,8 @@ pub fn prune_profile(
     locations: out_locations,
     functions: out_functions,
     string_table: strings.table,
-    drop_frames: 0L,
-    keep_frames: 0L,
+    drop_frames: strings.intern(profile.string_at(profile.drop_frames)),
+    keep_frames: strings.intern(profile.string_at(profile.keep_frames)),
     time_nanos: profile.time_nanos,
     duration_nanos: profile.duration_nanos,
     period_type: out_period_type,

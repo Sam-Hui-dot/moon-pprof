@@ -52,11 +52,11 @@ fn WireReader::read_bool(self : WireReader) -> Bool raise PprofError {
 fn WireReader::read_tag(self : WireReader) -> (Int32, Int32) raise PprofError {
   let tag = self.read_varint()
   let wire_type = (tag & 0x7UL).to_int()
-  let field_number = (tag >> 3).to_int()
-  guard field_number > 0 else {
-    raise InvalidProtobuf("invalid protobuf field number 0")
+  let field_number = tag >> 3
+  guard field_number > 0UL && field_number <= 0x1FFFFFFFUL else {
+    raise InvalidProtobuf("invalid protobuf field number")
   }
-  (field_number, wire_type)
+  (field_number.to_int(), wire_type)
 }
 
 ///|
@@ -90,14 +90,14 @@ fn WireReader::skip_field(
   match wire_type {
     0 => ignore(self.read_varint())
     1 => {
-      guard self.pos + 8 <= self.end else {
+      guard self.end - self.pos >= 8 else {
         raise InvalidProtobuf("truncated 64-bit field at offset \{self.pos}")
       }
       self.pos += 8
     }
     2 => ignore(self.read_len_slice())
     5 => {
-      guard self.pos + 4 <= self.end else {
+      guard self.end - self.pos >= 4 else {
         raise InvalidProtobuf("truncated 32-bit field at offset \{self.pos}")
       }
       self.pos += 4
@@ -240,7 +240,7 @@ fn write_bytes_field(
 ) -> Unit {
   write_tag(buf, field_number, 2)
   write_varint(buf, payload.length().to_uint64())
-  buf.write_bytesview(payload)
+  buf.write_bytesview(payload[:])
 }
 
 ///|

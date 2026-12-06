@@ -62,17 +62,7 @@ pub extend TrendReport with @json.ToJson::{to_json}
 
 ///|
 fn calc_growth_pct(prev : Int64, cur : Int64) -> Double {
-  if prev == 0L {
-    if cur > 0L {
-      100.0
-    } else if cur < 0L {
-      -100.0
-    } else {
-      0.0
-    }
-  } else {
-    round2((cur - prev).to_double() * 100.0 / prev.to_double())
-  }
+  round2(relative_pct(prev, cur))
 }
 
 ///|
@@ -114,10 +104,14 @@ pub fn compute_trend(
       "compute_trend requires at least 2 labeled profiles (got \{labeled_profiles.length()})",
     )
   }
+  validate_threshold(regression_threshold_pct)
   let (_, st_name, st_unit) = resolve_sample_type(
     labeled_profiles[0].1,
     sample_type~,
   )
+  let effective = resolve_filter(filter, spec)
+  let filtered = !is_filter_empty(effective)
+  let seen_labels : Set[String] = Set([])
   let labels : Array[String] = []
   let snap_totals : Array[Int64] = []
   let snap_maps : Array[Map[String, Int64]] = []
@@ -131,38 +125,41 @@ pub fn compute_trend(
   for idx, pair in labeled_profiles {
     let raw_label = pair.0.trim().to_owned()
     let label = if raw_label.is_empty() { "rev\{idx + 1}" } else { raw_label }
+    guard !seen_labels.contains(label) else {
+      raise InvalidInput("duplicate trend label '\{label}'")
+    }
+    seen_labels.insert(label)
     let prof = pair.1
-    let (_, _, unit_i) = resolve_sample_type(prof, sample_type=st_name)
+    let (metric, _, unit_i) = resolve_sample_type(prof, sample_type=st_name)
     guard unit_i == st_unit else {
       raise InvalidProfile(
         "unit mismatch at '\{label}' for sample type '\{st_name}': expected '\{st_unit}', got '\{unit_i}'",
       )
     }
-    let top = compute_top(
-      prof,
-      sample_type=st_name,
-      sort_by=Cum,
-      limit=100_000,
-      filter~,
-      spec~,
+    let (raw_total, shown_total, stats) = aggregate_functions(
+      prof, metric, effective,
     )
+    let total = if filtered { shown_total } else { raw_total }
     labels.push(label)
-    snap_totals.push(top.total)
-    if top.total > peak_total {
-      peak_total = top.total
+    snap_totals.push(total)
+    if total > peak_total {
+      peak_total = total
     }
     let fm : Map[String, Int64] = Map([])
-    for e in top.entries {
-      fm[e.name] = e.cum
-      let cur_peak = func_peak.get(e.name).unwrap_or(0L)
-      if e.cum > cur_peak {
-        func_peak[e.name] = e.cum
+    for name, acc in stats {
+      fm[name] = acc.cum
+      if func_peak.get(name) is Some(peak) {
+        if acc.cum > peak {
+          func_peak[name] = acc.cum
+        }
+      } else {
+        func_peak[name] = acc.cum
       }
       if idx == 0 {
-        func_first[e.name] = e.cum
+        func_first[name] = acc.cum
       }
       if idx == n - 1 {
-        func_last[e.name] = e.cum
+        func_last[name] = acc.cum
       }
     }
     snap_maps.push(fm)
@@ -180,8 +177,7 @@ pub fn compute_trend(
     }
     let d_first = if i == 0 { 0.0 } else { calc_growth_pct(first_total, cur) }
     let regressed = i > 0 &&
-      cur > snap_totals[i - 1] &&
-      d_prev > regression_threshold_pct
+      exceeds_regression(snap_totals[i - 1], cur, regression_threshold_pct)
     totals.push({
       label: labels[i],
       total: cur,
@@ -190,23 +186,25 @@ pub fn compute_trend(
       regressed,
     })
     if regressed {
+      let previous = snap_totals[i - 1]
+      let growth = if previous == 0L {
+        "from zero"
+      } else {
+        trend_signed_pct(relative_pct(previous, cur))
+      }
       alerts.push(
-        "total regressed at \{labels[i]}: \{snap_totals[i - 1]} -> \{cur} \{st_unit} (\{trend_signed_pct(d_prev)} vs \{labels[i - 1]})",
+        "total regressed at \{labels[i]}: \{previous} -> \{cur} \{st_unit} (\{growth} vs \{labels[i - 1]})",
       )
     }
   }
 
   // Rank candidate functions by peak cost + absolute drift to highlight both dominant and regressing functions.
-  let candidates : Array[(String, Int64)] = []
+  let candidates : Array[(String, Double)] = []
   for name, pk in func_peak {
     let first_v = func_first.get(name).unwrap_or(0L)
     let last_v = func_last.get(name).unwrap_or(0L)
-    let diff_v = if last_v >= first_v {
-      last_v - first_v
-    } else {
-      first_v - last_v
-    }
-    candidates.push((name, pk + diff_v))
+    let drift = delta_magnitude(first_v, last_v).to_double()
+    candidates.push((name, pk.to_double() + drift))
   }
   candidates.sort_by((a, b) => {
     let cmp = b.1.compare(a.1)
@@ -224,7 +222,7 @@ pub fn compute_trend(
   } else {
     max_k
   }
-  for k in 0..<take {
+  for k in 0..<candidates.length() {
     let name = candidates[k].0
     let values : Array[Int64] = []
     let regressed_at : Array[String] = []
@@ -237,34 +235,34 @@ pub fn compute_trend(
       }
       if i > 0 {
         let prev = values[i - 1]
-        let delta = v - prev
-        let dp = calc_growth_pct(prev, v)
-        let significant = if peak_total > 0L {
-          delta * 100L >= peak_total
-        } else {
-          delta > 0L
-        }
-        let is_reg = if prev == 0L {
-          peak_total > 0L && v * 100L >= peak_total * 5L
-        } else {
-          delta > 0L && dp > regression_threshold_pct && significant
-        }
+        // Existing functions need a 1% impact. New hotspots need a 5% impact.
+        let divisor = if prev == 0L { 20L } else { 100L }
+        let min_impact = peak_total / divisor +
+          (if peak_total % divisor == 0L { 0L } else { 1L })
+        let is_reg = exceeds_regression(prev, v, regression_threshold_pct) &&
+          delta_magnitude(v, prev) >= min_impact.reinterpret_as_uint64()
         if is_reg {
           regressed_at.push(labels[i])
+          let growth = if prev == 0L {
+            "from zero"
+          } else {
+            trend_signed_pct(relative_pct(prev, v))
+          }
           alerts.push(
-            "function `\{name}` regressed at \{labels[i]}: \{prev} -> \{v} \{st_unit} (\{trend_signed_pct(dp)} vs \{labels[i - 1]})",
+            "function `\{name}` regressed at \{labels[i]}: \{prev} -> \{v} \{st_unit} (\{growth} vs \{labels[i - 1]})",
           )
         }
       }
     }
-    let d_first = calc_growth_pct(values[0], values[n - 1])
-    series.push({
-      name,
-      values,
-      delta_first_pct: d_first,
-      peak: pk,
-      regressed_at,
-    })
+    if k < take {
+      series.push({
+        name,
+        values,
+        delta_first_pct: calc_growth_pct(values[0], values[n - 1]),
+        peak: pk,
+        regressed_at,
+      })
+    }
   }
 
   {
